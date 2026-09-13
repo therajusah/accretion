@@ -1,8 +1,19 @@
 from .base import Base
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from typing import List, Optional
-from sqlalchemy import Integer, String, DateTime, ForeignKey, Text, JSON
+from sqlalchemy import (
+    Integer,
+    String,
+    DateTime,
+    ForeignKey,
+    Text,
+    JSON,
+    Boolean,
+    UniqueConstraint,
+    false,
+    Date,
+)
 
 
 class User(Base):
@@ -14,6 +25,10 @@ class User(Base):
     )
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    bio: Mapped[str] = mapped_column(String(280), default="", server_default="")
+    email_verified: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -23,7 +38,7 @@ class User(Base):
     last_query_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )
-    
+
     # Token/Credits system - users get 2 tokens per day
     tokens_remaining: Mapped[int] = mapped_column(Integer, default=2)
     tokens_reset_at: Mapped[Optional[datetime]] = mapped_column(
@@ -37,20 +52,54 @@ class User(Base):
         "Chat", back_populates="user", cascade="all, delete-orphan"
     )
 
+    @property
+    def credits_unlimited(self) -> bool:
+        return self.email == "devraju0808@gmail.com"
+
     def use_token(self) -> bool:
         """Use one token and return True if successful, False if no tokens left"""
-        if self.email == "devraju0808@gmail.com":
-            return True 
-        
-        if self.tokens_reset_at is None or datetime.now(timezone.utc) >= self.tokens_reset_at:
+        if self.credits_unlimited:
+            return True
+
+        if (
+            self.tokens_reset_at is None
+            or datetime.now(timezone.utc) >= self.tokens_reset_at
+        ):
             self.tokens_remaining = 2
             self.tokens_reset_at = datetime.now(timezone.utc) + timedelta(hours=24)
-        
+
         if self.tokens_remaining > 0:
             self.tokens_remaining -= 1
             self.last_query_at = datetime.now(timezone.utc)
             return True
         return False
+
+
+class AuthIdentity(Base):
+    __tablename__ = "auth_identities"
+    __table_args__ = (UniqueConstraint("user_id", "provider"),)
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+
+
+class AuthToken(Base):
+    __tablename__ = "auth_tokens"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(24), index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    request_ip: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class Chat(Base):
@@ -62,6 +111,9 @@ class Chat(Base):
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     app_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
+    # Kept separate: failed drafts must not replace the last verified build.
+    latest_saved_revision_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    latest_verified_revision_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -69,7 +121,10 @@ class Chat(Base):
 
     user: Mapped["User"] = relationship("User", back_populates="chats")
     messages: Mapped[List["Message"]] = relationship(
-        "Message", back_populates="chat", cascade="all, delete-orphan", order_by="Message.created_at"
+        "Message",
+        back_populates="chat",
+        cascade="all, delete-orphan",
+        order_by="Message.created_at",
     )
 
 
@@ -82,8 +137,12 @@ class Message(Base):
     )
     role: Mapped[str] = mapped_column(String(50))  # 'user' or 'assistant'
     content: Mapped[str] = mapped_column(Text)  # Use Text for unlimited size
-    event_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # For system events like 'builder_started'
-    tool_calls: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)  # Store tool calls as JSON: [{name: str, status: 'success'|'error', output: str}]
+    event_type: Mapped[Optional[str]] = mapped_column(
+        String(100), nullable=True
+    )  # For system events like 'builder_started'
+    tool_calls: Mapped[Optional[dict]] = mapped_column(
+        JSON, nullable=True
+    )  # Store tool calls as JSON: [{name: str, status: 'success'|'error', output: str}]
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -94,13 +153,71 @@ class Message(Base):
 
 class Run(Base):
     """Bounded activity log and durable outcome; execution stays in one API worker."""
-    __tablename__ = 'runs'
+
+    __tablename__ = "runs"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    chat_id: Mapped[str] = mapped_column(ForeignKey('chats.id', ondelete='CASCADE'), index=True)
-    status: Mapped[str] = mapped_column(String(24), default='running', index=True)
+    chat_id: Mapped[str] = mapped_column(
+        ForeignKey("chats.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(24), default="running", index=True)
     prompt: Mapped[str] = mapped_column(Text)
     events: Mapped[list] = mapped_column(JSON, default=list)
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    finished_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    log_key: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    log_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class RunEvent(Base):
+    __tablename__ = 'run_events'
+    run_id: Mapped[str] = mapped_column(ForeignKey('runs.id', ondelete='CASCADE'), primary_key=True)
+    sequence: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProjectRevision(Base):
+    __tablename__ = 'project_revisions'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    chat_id: Mapped[str] = mapped_column(ForeignKey('chats.id', ondelete='CASCADE'), index=True)
+    run_id: Mapped[Optional[str]] = mapped_column(ForeignKey('runs.id', ondelete='SET NULL'), nullable=True, index=True)
+    parent_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    object_key: Mapped[str] = mapped_column(String(512), unique=True)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    archive_sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    manifest: Mapped[dict] = mapped_column(JSON)
+    template_id: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class StorageUsage(Base):
+    __tablename__ = 'storage_usage'
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    uploaded: Mapped[int] = mapped_column(Integer, default=0)
+    downloaded: Mapped[int] = mapped_column(Integer, default=0)
+    uploaded_ops: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+    downloaded_ops: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+
+
+class StorageDeletion(Base):
+    __tablename__ = 'storage_deletions'
+    object_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class ProjectMemory(Base):
+    """Derived context only; original messages remain the source of truth."""
+    __tablename__ = 'project_memory'
+    chat_id: Mapped[str] = mapped_column(ForeignKey('chats.id', ondelete='CASCADE'), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    covered_message_id: Mapped[str] = mapped_column(ForeignKey('messages.id', ondelete='CASCADE'))
+    revision_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    summary: Mapped[dict] = mapped_column(JSON)
