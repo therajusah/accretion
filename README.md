@@ -52,8 +52,8 @@ backups or soft-deleted copies have already been permanently erased.
 
 ## Production
 
-- Frontend: https://webbuilder.devraju.in (Vercel)
-- Backend: https://webbuilder-api.devraju.in (Oracle)
+- Frontend: https://accretion.devraju.in (Vercel)
+- Backend: https://api.accretion.devraju.in (Oracle)
 - Database: PostgreSQL on Neon
 - Default model: `gpt-5.6-luna`, configurable with `OPENAI_MODEL`
 
