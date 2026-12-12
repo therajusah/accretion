@@ -1,0 +1,19 @@
+{$FRONTEND_DOMAIN} {
+    encode zstd gzip
+    reverse_proxy web:3000
+}
+
+{$BACKEND_DOMAIN} {
+    encode zstd gzip {
+        # Caddy's default text/* also matches text/event-stream, and a compressor holds SSE events back.
+        match {
+            header Content-Type application/json*
+            header Content-Type text/html*
+            header Content-Type text/plain*
+        }
+    }
+    reverse_proxy api:8000 {
+        lb_try_duration 10s
+        lb_try_interval 250ms
+    }
+}

@@ -90,7 +90,8 @@ def build_template() -> Template:
             ' "$(ls /opt/pw-browsers/chromium_headless_shell-*/chrome-*/chrome-headless-shell)"'
             f" {AGENT_BROWSER_CONFIG['executablePath']} && chown -R user:user /home/user/.agent-browser"
         )
-        # Postgres from PGDG.
+        # Postgres from PGDG. The package's own cluster would start at boot on 127.0.0.1:5432 with password
+        # auth, so accretion-db would see the port ready and never start the kit's trust-auth server: drop it.
         .run_cmd(
             "curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc"
             " | gpg --dearmor -o /usr/share/keyrings/postgresql.gpg"
@@ -99,6 +100,7 @@ def build_template() -> Template:
             " > /etc/apt/sources.list.d/pgdg.list"
             f" && apt-get update && apt-get install -y --no-install-recommends postgresql-{PG_MAJOR}"
             f" postgresql-client-{PG_MAJOR} && rm -rf /var/lib/apt/lists/*"
+            f" && pg_dropcluster --stop {PG_MAJOR} main"
         )
         # MongoDB with its shell and dump tools.
         .run_cmd(
